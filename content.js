@@ -134,15 +134,23 @@
     chatgpt: {
       name: "ChatGPT",
       host: /(^|\.)chatgpt\.com$|(^|\.)chat\.openai\.com$/,
-      editor: ["#prompt-textarea", 'div[contenteditable="true"]'],
-      send: ['button[data-testid="send-button"]'],
-      stop: ['button[data-testid="stop-button"]'],
+      // ChatGPT (2026-11) dropped data-testid on the composer buttons and
+      // data-message-author-role on turns: the reply now sits in
+      // [data-response-body] after an sr-only h4[data-conversation-role].
+      // Older selectors stay as fallbacks for accounts on the previous UI.
+      editor: ['.ProseMirror[contenteditable="true"][aria-label*="ChatGPT" i]',
+        "#prompt-textarea", 'div[contenteditable="true"]'],
+      send: ['button[data-testid="send-button"]', 'button[aria-label="Send" i]',
+        'button[aria-label="Send prompt" i]'],
+      stop: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop" i]'],
       newChat: ['[data-testid="create-new-chat-button"]'],
-      assistant: ['[data-message-author-role="assistant"] .markdown',
+      assistant: ["[data-response-body]",
+        '[data-message-author-role="assistant"] .markdown',
         '[data-message-author-role="assistant"]'],
       // Whole assistant turn — scanned for a still-rendering image, since
       // image generation drops the stop button before the picture finishes.
-      turn: ['[data-message-author-role="assistant"]'],
+      turn: ["[data-response-body]", '[data-message-author-role="assistant"]'],
+      turnState: "[data-talvt-turn-state]",
       continueText: ["continue generating"],
     },
     claude: {
@@ -237,13 +245,33 @@
     return firstMatch([...(SITE.send || []), ...GENERIC.send]);
   }
 
-  // Present only while the model is generating a reply.
+  // Present only while the model is generating a reply. Only a VISIBLE stop
+  // button counts: ChatGPT (2026-11) keeps a hidden "Stop" button in the
+  // composer after the reply ends, which made every run look busy forever.
+  function isShown(el) {
+    return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  }
+
   function getStopButton() {
-    return firstMatch([...(SITE.stop || []), ...GENERIC.stop]);
+    for (const sel of [...(SITE.stop || []), ...GENERIC.stop]) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (!el.closest("#cps-panel") && isShown(el)) return el;
+      }
+    }
+    return null;
+  }
+
+  // ChatGPT marks each turn data-talvt-turn-state="in_progress" while it is
+  // being written and "complete" once done (seen live 2026-11).
+  function turnInProgress() {
+    if (!SITE.turnState) return false;
+    const nodes = document.querySelectorAll(SITE.turnState);
+    const last = nodes[nodes.length - 1];
+    return !!last && last.getAttribute("data-talvt-turn-state") === "in_progress";
   }
 
   function isGenerating() {
-    return !!getStopButton();
+    return !!getStopButton() || turnInProgress();
   }
 
   // Update the streaming-text snapshot; returns the current reply text.
@@ -289,11 +317,26 @@
   function isBusy() {
     if (isGenerating()) return true;
     if (mediaBusy()) return true;
-    if (SITE.noStopButton) {
-      noteReply();
-      return replySnapshot.length > 0 && Date.now() - replyChangedAt < 1400;
+    // Reply text still growing. Primary signal on sites without a reliable
+    // stop control, and a safety net everywhere else in case a site renames
+    // its stop button again.
+    noteReply();
+    if (replyChangedAt && replySnapshot.length > 0 && Date.now() - replyChangedAt < 1400) {
+      return true;
     }
     return false;
+  }
+
+  // How many assistant replies are on the page. A new one appearing is proof
+  // that the prompt went through, even when its text happens to match.
+  function getReplyCount() {
+    for (const sel of SITE.assistant || []) {
+      const n = [...document.querySelectorAll(sel)].filter(
+        (el) => !el.closest("#cps-panel")
+      ).length;
+      if (n) return n;
+    }
+    return 0;
   }
 
   // Read the text of the most recent assistant reply (for {{last_reply}}).
@@ -401,6 +444,9 @@
   // while the prompt is still visibly present, avoiding duplicate submissions.
   async function sendAndWaitForReply(text) {
     const previousReply = getLastReplyText();
+    const previousCount = getReplyCount();
+    const replyAppeared = () =>
+      getReplyCount() > previousCount || getLastReplyText() !== previousReply;
     if (!setPromptText(text)) {
       return { ok: false, reason: "Couldn't find the input box on this page." };
     }
@@ -417,6 +463,7 @@
     replyChangedAt = 0;
 
     let responseSeen = false;
+    let composerCleared = false;
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (cancel) return { ok: false, cancelled: true };
       if (attempt === 2) setStatus("Send wasn't confirmed — retrying once…", true);
@@ -426,25 +473,32 @@
       if (!clicked) continue;
 
       const accepted = await waitFor(() => {
-        const replyChanged = getLastReplyText() !== previousReply;
-        const busy = isBusy();
-        responseSeen = responseSeen || replyChanged || busy;
-        return responseSeen || getEditorText().length === 0;
+        responseSeen = responseSeen || replyAppeared() || isBusy();
+        composerCleared = composerCleared || getEditorText().length === 0;
+        return responseSeen || composerCleared;
       }, { timeout: 8000, interval: 200 });
 
       if (accepted) break;
       // If the prompt disappeared, it may already have been accepted; never
       // click again in that case because doing so could submit it twice.
-      if (getEditorText().length === 0) break;
+      if (getEditorText().length === 0) {
+        composerCleared = true;
+        break;
+      }
     }
 
     if (cancel) return { ok: false, cancelled: true };
 
     if (!responseSeen) {
       responseSeen = await waitFor(() => {
-        return isBusy() || getLastReplyText() !== previousReply;
+        return isBusy() || replyAppeared();
       }, { timeout: 30000, interval: 250 });
     }
+    // The site took the prompt (the composer emptied after our click) but we
+    // could not see the reply start — usually because the site changed its
+    // markup. The prompt was sent, so wait for the page to settle instead of
+    // reporting a failure the user can see is wrong (issue #3).
+    if (!responseSeen && composerCleared && !cancel) responseSeen = true;
     if (!responseSeen) {
       return {
         ok: false,

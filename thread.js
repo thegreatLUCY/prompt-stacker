@@ -10,6 +10,7 @@
   function findScroller() {
     const anchor =
       document.querySelector('[data-message-author-role]') ||
+      document.querySelector('[data-response-body]') ||
       document.querySelector('[data-testid^="conversation-turn"]') ||
       document.querySelector('[data-turn-key]');
     for (let el = anchor; el; el = el.parentElement) {
@@ -23,7 +24,10 @@
     // Generated images live in assistant turns; uploads live in user turns.
     const turn = img.closest('[data-message-author-role]');
     if (turn && turn.getAttribute('data-message-author-role') !== 'assistant') return false;
-    if (!turn && !img.closest('[data-testid^="conversation-turn"]') &&
+    // Current ChatGPT UI: assistant replies live in [data-response-body];
+    // user turns (uploads) do not.
+    if (!turn && !img.closest('[data-response-body]') &&
+        !img.closest('[data-testid^="conversation-turn"]') &&
         !img.closest('[data-testid="generated-image-preview"]')) return false;
     const w = img.naturalWidth || img.width || 0;
     const h = img.naturalHeight || img.height || 0;
