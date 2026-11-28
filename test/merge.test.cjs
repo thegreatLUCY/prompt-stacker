@@ -105,8 +105,9 @@ test("every file the manifest names exists", () => {
     assert.ok(fs.existsSync(path.join(ROOT, file)), `missing ${file}`);
   }
 });
-test("name and icons are unchanged from 1.5.1", () => {
-  assert.strictEqual(manifest.name, "Prompt Stacker — ChatGPT, Claude, Gemini & more");
+test("name names the image downloader and fits the 75-char store limit; icons unchanged", () => {
+  assert.strictEqual(manifest.name, "Prompt Stacker — Prompt Queue & ChatGPT Image Downloader");
+  assert.ok(manifest.name.length <= 75);
   assert.deepStrictEqual(manifest.icons, {
     "16": "icon16.png",
     "48": "icon48.png",
