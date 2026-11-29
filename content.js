@@ -127,7 +127,9 @@
     editor: ['div[contenteditable="true"]', "textarea"],
     send: ['button[aria-label*="Send" i]', 'button[data-testid*="send" i]'],
     stop: ['button[aria-label*="Stop" i]', 'button[data-testid*="stop" i]'],
-    newChat: ['a[aria-label*="New chat" i]', 'button[aria-label*="New chat" i]'],
+    // Exact label: ChatGPT (2026-11) also has one "New chat in <project>"
+    // button per project in the sidebar, and a substring match clicked those.
+    newChat: ['a[aria-label="New chat" i]', 'button[aria-label="New chat" i]'],
   };
 
   const ADAPTERS = {
@@ -143,7 +145,8 @@
       send: ['button[data-testid="send-button"]', 'button[aria-label="Send" i]',
         'button[aria-label="Send prompt" i]'],
       stop: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop" i]'],
-      newChat: ['[data-testid="create-new-chat-button"]'],
+      newChat: ['[data-testid="create-new-chat-button"]',
+        'button[aria-label="New chat" i]', 'a[aria-label="New chat" i]'],
       assistant: ["[data-response-body]",
         '[data-message-author-role="assistant"] .markdown',
         '[data-message-author-role="assistant"]'],
@@ -228,13 +231,22 @@
   // Return the first match for any selector in the list, skipping anything
   // inside our own panel (so the generic `textarea`/`button` fallbacks never
   // grab the Stacker's own controls).
+  //
+  // Visible elements win: inside a conversation ChatGPT (2026-11) keeps a
+  // hidden copy of the composer ("Ask ChatGPT") from the new-chat screen ahead
+  // of the real one, and typing into the hidden copy failed every prompt after
+  // the first with "The site rejected the prompt text." A hidden match is only
+  // used when nothing visible matches at all.
   function firstMatch(list) {
+    let hidden = null;
     for (const sel of list) {
       for (const el of document.querySelectorAll(sel)) {
-        if (!el.closest("#cps-panel")) return el;
+        if (el.closest("#cps-panel")) continue;
+        if (isShown(el)) return el;
+        if (!hidden) hidden = el;
       }
     }
-    return null;
+    return hidden;
   }
 
   function getEditor() {
@@ -509,7 +521,7 @@
     const finished = await waitForIdle();
     if (!finished) {
       return cancel
-        ? { ok: false, cancelled: true }
+        ? { ok: false, cancelled: true, sent: true }
         : { ok: false, reason: "The AI response did not finish within 15 minutes." };
     }
     return { ok: true, reply: getLastReplyText() };
@@ -585,12 +597,31 @@
     return false;
   }
 
+  // Replies the user can see. ChatGPT keeps the previous conversation's
+  // replies in the DOM, hidden, for a while after switching chats.
+  function visibleReplyCount() {
+    for (const sel of SITE.assistant || []) {
+      const all = [...document.querySelectorAll(sel)].filter(
+        (el) => !el.closest("#cps-panel")
+      );
+      if (all.length) return all.filter(isShown).length;
+    }
+    return 0;
+  }
+
   async function startNewChat() {
     const btn = getNewChatButton();
-    if (!btn) return;
+    if (!btn) return false;
+    const fromPath = location.pathname;
     btn.click();
-    await sleep(700);
-    await waitFor(() => !!getEditor(), { timeout: 5000 });
+    // Done when the page shows an empty chat with a visible composer; typing
+    // earlier lands the prompt in the conversation we are leaving.
+    const ok = await waitFor(
+      () => visibleReplyCount() === 0 && !!getEditor() && isShown(getEditor()),
+      { timeout: 8000, interval: 200 }
+    );
+    await sleep(400);
+    return ok || location.pathname !== fromPath;
   }
 
   // ==========================================================================
@@ -602,7 +633,7 @@
   function busyElsewhere(held) {
     return held && held.owner === "images"
       ? "Images are downloading in another tab — wait for them to finish."
-      : "Another tab is already running a queue — wait for it to finish.";
+      : "Another tab is running a queue — press Stop there. If you closed that tab, wait up to 2 minutes.";
   }
 
   async function start() {
@@ -619,6 +650,7 @@
     const prompts = queue.slice();
     if (!prompts.length) return;
 
+
     // Images guard, part 1: an early, friendly refusal before anything is asked
     // of the user. Nothing may run here while an image job is going — the
     // grabber scrolls the page and saturates the network, and this loop types
@@ -633,6 +665,24 @@
       const held = await window.cpsBusy.blocker();
       if (held) {
         setStatus(busyElsewhere(held), false);
+        return;
+      }
+    }
+
+    // The first send replaces whatever is in the site's message box. Never
+    // throw away a draft the user typed without asking.
+    let draft = "";
+    try {
+      draft = getEditorText();
+    } catch (_) {}
+    if (draft) {
+      const preview = draft.length > 60 ? draft.slice(0, 60) + "…" : draft;
+      const ok = window.confirm(
+        `${SITE.name}'s message box has unsent text:\n\n"${preview}"\n\n` +
+          "Starting the queue will replace it. Continue?"
+      );
+      if (!ok) {
+        setStatus("Start cancelled — your unsent text was kept.", false);
         return;
       }
     }
@@ -698,7 +748,7 @@
       currentQueueIndex = runList[i].qIndex;
       renderQueue();
 
-      if (settings.newChatPerPrompt && i > 0) {
+      if (settings.newChatPerPrompt && (i > 0 || visibleReplyCount() > 0)) {
         setStatus("Starting a new chat…", true);
         await startNewChat();
         if (cancel) break;
@@ -716,7 +766,10 @@
         renderControls();
 
         const result = await sendAndWaitForReply(outgoing);
-        if (result.cancelled || cancel) break;
+        if (result.cancelled || cancel) {
+          if (result.sent) sentCount++; // sent, then stopped mid-reply
+          break;
+        }
 
         if (result.ok) {
           lastReply = result.reply;
