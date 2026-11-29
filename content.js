@@ -228,13 +228,22 @@
   // Return the first match for any selector in the list, skipping anything
   // inside our own panel (so the generic `textarea`/`button` fallbacks never
   // grab the Stacker's own controls).
+  //
+  // Visible elements win: inside a conversation ChatGPT (2026-11) keeps a
+  // hidden copy of the composer ("Ask ChatGPT") from the new-chat screen ahead
+  // of the real one, and typing into the hidden copy failed every prompt after
+  // the first with "The site rejected the prompt text." A hidden match is only
+  // used when nothing visible matches at all.
   function firstMatch(list) {
+    let hidden = null;
     for (const sel of list) {
       for (const el of document.querySelectorAll(sel)) {
-        if (!el.closest("#cps-panel")) return el;
+        if (el.closest("#cps-panel")) continue;
+        if (isShown(el)) return el;
+        if (!hidden) hidden = el;
       }
     }
-    return null;
+    return hidden;
   }
 
   function getEditor() {
@@ -602,7 +611,7 @@
   function busyElsewhere(held) {
     return held && held.owner === "images"
       ? "Images are downloading in another tab — wait for them to finish."
-      : "Another tab is already running a queue — wait for it to finish.";
+      : "Another tab is running a queue — press Stop there. If you closed that tab, wait up to 2 minutes.";
   }
 
   async function start() {

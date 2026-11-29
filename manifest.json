@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Prompt Stacker — Prompt Queue & ChatGPT Image Downloader",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Queue prompts and auto-send the next when the AI replies. Save ChatGPT images as a ZIP. ChatGPT, Claude, Gemini & DeepSeek.",
   "permissions": ["storage"],
   "icons": {
